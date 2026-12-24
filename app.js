@@ -316,7 +316,7 @@ function accTable() {
     const self = p.id === me.id; const can = !self && (!isAdminRole(p.role) || isSuper()); const off = p.is_active === false;
     const extra = p.role === 'student' ? (() => { const s = D.students.find(x => x.profile_id === p.id); const g = s && D.groups.find(x => x.id === s.group_id); return g ? ' · ' + esc(g.name) : ''; })() : '';
     return `<tr style="${off ? 'opacity:.55' : ''}"><td><b>${esc(p.full_name)}</b>${self ? ' <span class="muted">(siz)</span>' : ''}</td><td class="muted">${esc(p.login)}</td>
-      <td>${esc(ROLE_UZ[p.role] || p.role)}${isAdminRole(p.role) && p.is_super ? ' <span class="pill p-info">Bosh</span>' : ''}<span class="muted">${extra}</span></td>
+      <td>${esc(ROLE_UZ[p.role] || p.role)}${isAdminRole(p.role) && p.is_super ? ' <span class="pill p-info">Bosh admin</span>' : ''}<span class="muted">${extra}</span></td>
       <td>${off ? '<span class="pill p-bad">Bloklangan</span>' : '<span class="pill p-ok">Faol</span>'}</td>
       <td>${can ? `<div class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn sm o" data-act="accReset" data-id="${p.id}">Parol</button><button class="btn sm ${off ? 's' : 't'}" data-act="accActive" data-id="${p.id}" data-on="${off ? 1 : 0}">${off ? 'Faollashtirish' : 'Bloklash'}</button></div>` : ''}</td></tr>`; }).join('')}</table>`;
 }
@@ -508,6 +508,7 @@ const EN = {
   'Ma\'lumot yuklanmadi: ': 'Data failed to load: ', 'Xato': 'Error', "Ruxsat yo'q": 'No permission', 'Avval tizimga kiring': 'Please sign in first', "Adminlarni faqat bosh admin boshqaradi": 'Only the main admin can manage admins', "Bu o'quvchi sizniki emas": 'This student is not yours', 'Bu guruh sizga biriktirilmagan': 'This group is not assigned to you',
   'Avval sinf va guruh yarating': 'Create a class and group first', "Adminni faqat bosh admin qo'sha oladi": 'Only the main admin can add an admin', 'Saqlanmadi: ': 'Not saved: ', 'Tekshirilganlar': 'Reviewed', 'NORTHSTAR · Smartum International School': 'NORTHSTAR · Smartum International School'
 };
+EN['Bosh admin'] = 'Main admin';
 const EN_MON = {yanvar: 'Jan', fevral: 'Feb', mart: 'Mar', aprel: 'Apr', may: 'May', iyun: 'Jun', iyul: 'Jul', avgust: 'Aug', sentabr: 'Sep', oktabr: 'Oct', noyabr: 'Nov', dekabr: 'Dec'};
 const EN_RX = [
   [/(\d+)-(yanvar|fevral|mart|aprel|may|iyun|iyul|avgust|sentabr|oktabr|noyabr|dekabr)\b/g, (m, d, mo) => EN_MON[mo] + ' ' + d],
@@ -519,7 +520,7 @@ const EN_RX = [
   [/Xayrli kun, /, 'Good day, '], [/Salom, /, 'Hello, '], [/Mavzu: /, 'Topic: '], [/Muddat: /, 'Due: '], [/Guruh: /, 'Group: '], [/Sinf: /, 'Class: '], [/O'rtacha (\d+)/, 'Average $1'], [/Vazifa (\d+)%/, 'Tasks $1%'], [/Mavzu (\d+)\/(\d+)/, 'Topic $1/$2'], [/haftasi$/, 'week'],
   [/Mening darslarim \(/, 'My lessons ('], [/Namuna darslar · A1 \(/, 'Template lessons · A1 ('], [/Kelgusi darslar \(/, 'Upcoming lessons ('], [/Tekshirilganlar \(oxirgi /, 'Reviewed (last '], [/o'rtacha /g, 'average '], [/ akkaunti ochildi$/, ' account created'], [/Yangi parol · /, 'New password · '],
   [/ ko'rdi/g, ' watched'], [/ keldi$/, ' present'], [/Davomat: /, 'Attendance: '], [/Oldin yuborilgan: /, 'Sent earlier: '], [/Oxirgi natija · /, 'Latest result · '], [/Reyting · /, 'Rating · '], [/7 kunlik streak kerak \(hozir (\d+)\)/, '7-day streak needed (now $1)'], [/Bu hafta ochildi: /, 'Opened this week: '],
-  [/Kim, qachon, nimani o'zgartirgani: akkauntlar, sinflar, guruhlar, baholar, uy vazifalar\. Oxirgi /, 'Who changed what and when: accounts, classes, groups, grades, homework. Last '], [/AI tekshirdi: /, 'AI checked: '], [/ · o'qildi/, ' · read'], [/Siz: /, 'You: ']
+  [/Kim, qachon, nimani o'zgartirgani: akkauntlar, sinflar, guruhlar, baholar, uy vazifalar\. Oxirgi /, 'Who changed what and when: accounts, classes, groups, grades, homework. Last '], [/AI tekshirdi: /, 'AI checked: '], [/ · o'qildi/, ' · read'], [/Siz: /, 'You: '], [/ (Direktor|O'qituvchi|O'quvchi|Ota-ona)$/, (m, r) => ' ' + EN[r]]
 ];
 const EN_KEYS = Object.keys(EN).filter(k => k.length >= 12 && /\s/.test(k)).sort((a, b) => b.length - a.length);
 function trText(t) {
