@@ -247,7 +247,9 @@ async function loadStudent() {
     group ? safe(sb.rpc('group_mentors', {p_group: group.id})) : [],
     safe(sb.rpc('class_competition'))
   ]);
-  D = {group, assignments, subs, grades, streak, todayCh, board, lessons, ann, sessions, wt, wtr, badges, sbadges, boxes, mistakes, mentors, comp, isMentor: !!st?.is_mentor};
+  const chs = await safe(sb.from('daily_challenges').select('score, challenge_date').eq('student_id', me.id));
+  D = {group, assignments, subs, grades, streak, todayCh, board, lessons, ann, sessions, wt, wtr, badges, sbadges, boxes, mistakes, mentors, comp, chs, isMentor: !!st?.is_mentor};
+  setTimeout(checkLevelUp, 600);
 }
 async function loadParent() {
   const links = await q(sb.from('parent_students').select('student_id').eq('parent_id', me.id));
@@ -551,6 +553,45 @@ async function setLang(l) {
 }
 langBtn();
 
+/* ---------------- o'yin: XP, daraja, liga, animatsiya, talaffuz ---------------- */
+const LEAGUES = [[1, 'Bronze', '🥉', '#c98a4a'], [3, 'Silver', '🥈', '#9fb3c8'], [5, 'Gold', '🥇', '#f2b632'], [7, 'Diamond', '💎', '#5ad1f0'], [10, 'Legend', '👑', '#b48cff']];
+const LEVEL_TITLE = ['Starter', 'Explorer', 'Learner', 'Achiever', 'Speaker', 'Champion', 'Star', 'Master', 'Hero', 'Legend'];
+function xpOf() {
+  const g = (D.grades || []).filter(x => x.status === 'approved').reduce((a, x) => a + Number(x.final_score || 0), 0);
+  const ch = (D.chs || []).reduce((a, x) => a + 10 + Number(x.score || 0) * 10, 0);
+  return Math.round(g + ch + (D.sbadges || []).length * 50 + (D.wtr || []).length * 30);
+}
+function levelOf(xp) { const lv = Math.floor(Math.sqrt(xp / 100)) + 1; return {lv, from: (lv - 1) ** 2 * 100, to: lv ** 2 * 100}; }
+function leagueOf(lv) { let r = LEAGUES[0]; for (const x of LEAGUES) if (lv >= x[0]) r = x; return r; }
+function xpCard() {
+  const xp = xpOf(), L = levelOf(xp), lg = leagueOf(L.lv), pct = Math.min(100, Math.round((xp - L.from) / (L.to - L.from) * 100));
+  return `<div class="card stack" style="gap:8px;border:1px solid ${lg[3]}55"><div class="between"><div class="row" style="gap:10px"><span style="font-size:30px">${lg[2]}</span><div><div style="font-weight:700">Level ${L.lv} · ${LEVEL_TITLE[Math.min(L.lv, 10) - 1]}</div><div class="muted" style="font-size:12px">${lg[1]} league</div></div></div><b class="num" style="color:${lg[3]}">${xp} XP</b></div>
+    <div class="bar"><i style="width:${pct}%;background:${lg[3]}"></i></div><div class="muted" style="font-size:12px">Keyingi darajagacha ${L.to - xp} XP · challenge +10–40, uy vazifa = ball, nishon +50</div></div>`;
+}
+function checkLevelUp() {
+  if (!me || me.role !== 'student') return;
+  const lv = levelOf(xpOf()).lv, k = 'ns_lv_' + me.id; let old = 0; try { old = Number(localStorage.getItem(k) || 0); localStorage.setItem(k, lv); } catch (e) {}
+  if (old && lv > old) { celebrate(); setTimeout(() => toast(`🎉 Yangi daraja: Level ${lv} · ${LEVEL_TITLE[Math.min(lv, 10) - 1]}!`), 300); }
+}
+function celebrate() {
+  const box = document.createElement('div'); box.setAttribute('aria-hidden', 'true');
+  box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:200;overflow:hidden';
+  const em = ['🎉', '⭐', '✨', '🔥', '🏆', '💫'];
+  for (let i = 0; i < 36; i++) { const s = document.createElement('span'); s.textContent = em[i % em.length];
+    const x = Math.random() * 100, d = 1.6 + Math.random() * 1.4, r = Math.random() * 720 - 360;
+    s.style.cssText = `position:absolute;left:${x}vw;top:-40px;font-size:${18 + Math.random() * 18}px;transition:transform ${d}s cubic-bezier(.2,.6,.4,1),opacity ${d}s;`;
+    box.appendChild(s); requestAnimationFrame(() => requestAnimationFrame(() => { s.style.transform = `translate(${Math.random() * 120 - 60}px, 110vh) rotate(${r}deg)`; s.style.opacity = '0.2'; })); }
+  document.body.appendChild(box); setTimeout(() => box.remove(), 3400);
+}
+function speak(text) {
+  try { if (!('speechSynthesis' in window)) return toast("Bu brauzer ovozli o'qishni qo'llamaydi");
+    speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(String(text).replace(/_{2,}/g, ' ... ').slice(0, 600)); u.lang = 'en-US'; u.rate = 0.9;
+    const v = speechSynthesis.getVoices().find(v => /^en(-|_)(US|GB)/i.test(v.lang)); if (v) u.voice = v; speechSynthesis.speak(u); } catch (e) {}
+}
+const SAY = t => `<button class="btn sm o" type="button" data-act="say" data-t="${esc(t)}" title="Tinglash" aria-label="Tinglash" style="padding:4px 10px">🔊</button>`;
+Object.assign(EN, {'Tinglash': 'Listen', "Bu brauzer ovozli o'qishni qo'llamaydi": "This browser doesn't support read-aloud"});
+EN_RX.push([/Keyingi darajagacha (\d+) XP · challenge \+10–40, uy vazifa = ball, nishon \+50/, '$1 XP to next level · challenge +10–40, homework = score, badge +50'], [/🎉 Yangi daraja: /, '🎉 New level: ']);
+
 /* ---------------- views ---------------- */
 function render() {
   if (!me) { $('#app').innerHTML = loginView(); return; }
@@ -686,7 +727,7 @@ function openLesson(id) {
   const l = D.lessons.find(x => x.id === id); if (!l) return;
   const secs = (l.lesson_sections || []).sort((a, b) => a.position - b.position);
   modal(`<div class="between"><h2>${esc(l.title)}</h2><button class="btn sm o" data-act="close">Yopish</button></div>${l.objective ? `<p class="muted" style="margin:0">${esc(l.objective)}</p>` : ''}
-  ${secs.map(s => `<div class="stack" style="border-top:1px solid var(--border);padding-top:10px"><span class="pill p-info" style="justify-self:start">${SEC_UZ[s.section_type]}</span><div style="white-space:pre-wrap">${esc(s.content?.text || '')}</div>${Array.isArray(s.content?.questions) ? `<ol style="margin:0;padding-left:20px">${s.content.questions.map(x => `<li>${esc(x.q)} <span class="muted">— ${esc(x.o?.[x.a] ?? '')}</span></li>`).join('')}</ol>` : ''}${s.content?.url ? `<a href="${esc(s.content.url)}" target="_blank" rel="noopener">Video / material ↗</a>` : ''}</div>`).join('')}`);
+  ${secs.map(s => `<div class="stack" style="border-top:1px solid var(--border);padding-top:10px"><div class="between"><span class="pill p-info">${SEC_UZ[s.section_type]}</span>${s.content?.text ? SAY(s.content.text) : ''}</div><div style="white-space:pre-wrap">${esc(s.content?.text || '')}</div>${Array.isArray(s.content?.questions) ? `<ol style="margin:0;padding-left:20px">${s.content.questions.map(x => `<li>${esc(x.q)} <span class="muted">— ${esc(x.o?.[x.a] ?? '')}</span></li>`).join('')}</ol>` : ''}${s.content?.url ? `<a href="${esc(s.content.url)}" target="_blank" rel="noopener">Video / material ↗</a>` : ''}</div>`).join('')}`);
 }
 function kpi(l, v, color) { return `<div class="card kpi"><div class="l">${l}</div><div class="v num" ${color ? `style="color:${color}"` : ''}>${v}</div></div>`; }
 function teacherHome() {
@@ -813,6 +854,7 @@ function studentView() {
     const last = D.grades.filter(x => x.status === 'approved').sort((a, b) => String(b.approved_at).localeCompare(String(a.approved_at)))[0];
     body = `<div class="between"><div><div class="muted" style="font-size:13px">Xayrli kun</div><h1 style="font-size:24px">Salom, ${esc(me.full_name.split(' ')[0])}!</h1></div><span class="streak num">🔥 ${k} kun</span></div>
     <div class="card stack"><div class="between" style="font-size:13px"><b>${esc(g?.name || '')}</b><span class="muted">Mavzu ${((g?.current_topic || 0) % TOPICS.length) + 1}/${TOPICS.length}</span></div><div class="bar"><i style="width:${(((g?.current_topic || 0) % TOPICS.length) + 1) / TOPICS.length * 100}%"></i></div><div class="muted" style="font-size:13px">${topic.unit ? esc(topic.unit) + ' · ' : ''}${esc(topic.t)}</div></div>
+    ${xpCard()}
     ${(() => { const nx = (D.sessions || []).find(s => sessionEnd(s) >= Date.now()); return nx ? liveCard(nx, false, 'KEYINGI JONLI DARS') : ''; })()}
     ${(D.ann || []).slice(0, 2).map(annCard).join('')}
     ${watchCard()}
@@ -893,7 +935,7 @@ function startChallenge() {
 }
 function drawChallenge() {
   const x = chal.q[chal.i];
-  modal(`<div class="between"><b>Daily Challenge · ${chal.i + 1}/3</b><span class="pill p-warn num" id="chT">${chal.left} s</span></div>${x.fromMistake ? '<span class="pill p-bad" style="justify-self:start">📒 Xatolaringizdan</span>' : ''}${x.review ? '<span class="pill p-info" style="justify-self:start">Takrorlash · ' + esc(TOPICS[x.t].t) + '</span>' : ''}<div style="font-size:17px;font-weight:600">${esc(x.q)}</div><div class="stack">${x.o.map((o, i) => `<button class="q-opt" data-act="ans" data-i="${i}">${esc(o)}</button>`).join('')}</div>`);
+  modal(`<div class="between"><b>Daily Challenge · ${chal.i + 1}/3</b><span class="pill p-warn num" id="chT">${chal.left} s</span></div>${x.fromMistake ? '<span class="pill p-bad" style="justify-self:start">📒 Xatolaringizdan</span>' : ''}${x.review ? '<span class="pill p-info" style="justify-self:start">Takrorlash · ' + esc(TOPICS[x.t].t) + '</span>' : ''}<div class="between" style="gap:8px"><div style="font-size:17px;font-weight:600">${esc(x.q)}</div>${SAY(x.q)}</div><div class="stack">${x.o.map((o, i) => `<button class="q-opt" data-act="ans" data-i="${i}">${esc(o)}</button>`).join('')}</div>`);
 }
 async function finishChallenge() {
   clearInterval(chal.timer); if (chal.done) return; chal.done = true;
@@ -901,8 +943,9 @@ async function finishChallenge() {
     await q(sb.from('daily_challenges').insert({student_id: me.id, challenge_date: todayISO(), questions: chal.q, answers: chal.answers, score: chal.score, completed_at: new Date().toISOString()}));
   } catch (e) { toast('Saqlanmadi: ' + e.message); }
   const review = chal.q.map((x, i) => { const ans = chal.answers[i]; const ok = ans === x.a;
-    return `<div style="text-align:left;border-top:1px solid var(--border);padding-top:8px"><div style="font-size:14px">${ok ? '✅' : '❌'} ${esc(x.q)}</div>${ok ? '' : `<div class="muted" style="font-size:13px">${ans === undefined ? 'Javob berilmadi' : 'Sizning javobingiz: ' + esc(x.o[ans])} · To'g'ri javob: <b style="color:var(--ok)">${esc(x.o[x.a])}</b></div>`}</div>`; }).join('');
-  modal(`<div style="text-align:center;display:grid;gap:10px"><div style="font-size:40px">🔥</div><h2>${chal.score}/3 — ${chal.score === 3 ? 'Great job!' : chal.score ? 'Good try!' : 'Keep going!'}</h2>${review}<button class="btn p" data-act="closeReload">Davom etish</button></div>`);
+    return `<div style="text-align:left;border-top:1px solid var(--border);padding-top:8px"><div class="between" style="gap:6px"><div style="font-size:14px">${ok ? '✅' : '❌'} ${esc(x.q)}</div>${SAY(String(x.q).replace(/_{2,}/g, x.o[x.a]))}</div>${ok ? '' : `<div class="muted" style="font-size:13px">${ans === undefined ? 'Javob berilmadi' : 'Sizning javobingiz: ' + esc(x.o[ans])} · To'g'ri javob: <b style="color:var(--ok)">${esc(x.o[x.a])}</b></div>`}</div>`; }).join('');
+  modal(`<div style="text-align:center;display:grid;gap:10px"><div style="font-size:40px">🔥</div><h2>${chal.score}/3 — ${chal.score === 3 ? 'Great job!' : chal.score ? 'Good try!' : 'Keep going!'}</h2><div class="pill p-ok" style="justify-self:center">+${10 + chal.score * 10} XP</div>${review}<button class="btn p" data-act="closeReload">Davom etish</button></div>`);
+  if (chal.score >= 2) celebrate();
 }
 
 /* ---------------- events ---------------- */
@@ -915,6 +958,7 @@ document.addEventListener('click', async e => {
   if (a === 'closeReload') { closeModal(); return load(); }
   if (a === 'reload') return load();
   if (a === 'lang') return setLang(LANG === 'en' ? 'uz' : 'en');
+  if (a === 'say') return speak(b.dataset.t || '');
   if (a === 'logout') { await sb.auth.signOut(); me = null; view = null; D = {}; return render(); }
   if (a === 'newTeacher') return modal(`<h2>O'qituvchi qo'shish</h2><form id="tForm" class="stack"><div class="field"><label for="tN">Ism familiya</label><input id="tN" required></div><div class="field"><label for="tL">Login (ixtiyoriy)</label><input id="tL" autocapitalize="none" placeholder="masalan: aziz"></div>${formBtns("Qo'shish")}</form>`);
   if (a === 'newClass') return modal(`<h2>Sinf yaratish</h2><form id="cForm" class="stack"><div class="field"><label for="cN">Sinf nomi</label><input id="cN" placeholder="5-A" required></div><div class="field"><label for="cT">O'qituvchi</label><select id="cT"><option value="">—</option>${Object.values(D.P).filter(p => p.role === 'teacher' || p.role === 'head_teacher').map(t => `<option value="${t.id}">${esc(t.full_name)}</option>`).join('')}</select></div>${formBtns('Yaratish')}</form>`);
@@ -1113,7 +1157,7 @@ document.addEventListener('submit', async e => {
     if (f.id === 'trForm') { const u = $('#trU').value.trim(); if (u && !/^https:\/\//.test(u)) { toast('Havola https:// bilan boshlansin'); return; }
       await q(sb.from('trainings').insert({title: $('#trT').value.trim(), description: $('#trD').value.trim() || null, starts_at: new Date($('#trS').value).toISOString(), google_meet_url: u || null, created_by: me.id})); closeModal(); view = 'trainings'; toast("Trening qo'shildi"); load(); return; }
     if (f.id === 'quizAns') { const as = D.assignments.find(x => x.id === f.dataset.id); const ans = as.quiz.map((x, i) => { const r = f.querySelector(`input[name=qq${i}]:checked`); return r ? +r.value : null; });
-      const r = await q(sb.rpc('submit_quiz', {p_assignment: as.id, p_answers: ans}));
+      const r = await q(sb.rpc('submit_quiz', {p_assignment: as.id, p_answers: ans})); if (r.score >= 80) setTimeout(celebrate, 200);
       modal(`<div style="text-align:center;display:grid;gap:10px"><div style="font-size:44px">${r.score >= 80 ? '🏆' : r.score >= 50 ? '👍' : '📚'}</div><h2>${r.correct}/${r.total} — ${r.score} ball</h2><p class="muted" style="margin:0">Xato javoblar «📒 Xatolarim» ga qo'shildi — Daily Challenge ularni qayta so'raydi.</p><button class="btn p" data-act="closeReload">Davom etish</button></div>`); return; }
     if (f.id === 'watchForm') { const url = ytEmbed($('#wtU').value); if (!url) { toast("YouTube havolasi noto'g'ri"); return; }
       const qs = $('#wtQ').value.split(/\n\s*\n/).map(bl => bl.split('\n').map(x => x.trim()).filter(Boolean)).filter(bl => bl.length >= 3).map(bl => { const o = bl.slice(1); const a = o.findIndex(x => x.startsWith('*')); return {q: bl[0], o: o.map(x => x.replace(/^\*\s*/, '')), a}; });
