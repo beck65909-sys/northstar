@@ -131,7 +131,7 @@ function liveCard(s, staffMode, label) {
 }
 
 let me = null, view = null, D = {}, busy = false;
-const ROLE_UZ = {head_teacher:'Head teacher', teacher:"O'qituvchi", student:"O'quvchi", parent:'Ota-ona'};
+const ROLE_UZ = {admin:'Admin', head_teacher:'Admin', director:'Direktor', teacher:"O'qituvchi", student:"O'quvchi", parent:'Ota-ona'};
 
 async function q(p) { const { data, error } = await p; if (error) { console.error(error); throw error; } return data; }
 async function fn(body) {
@@ -164,14 +164,14 @@ async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) { me = null; return render(); }
   const p = await q(sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle());
-  if (!p) { await sb.auth.signOut(); me = null; return render(); }
+  if (!p || p.is_active === false) { await sb.auth.signOut(); me = null; render(); if (p) setTimeout(() => toast('Akkauntingiz bloklangan. Administratorga murojaat qiling.'), 50); return; }
   me = p; await load();
 }
 async function load() {
   $('#app').innerHTML = '<div class="phone"><div class="empty">Yuklanmoqda…</div></div>';
   try {
     await loadCurriculum();
-    if (me.role === 'head_teacher' || me.role === 'teacher') await loadStaff();
+    if (isAdmin() || isDir() || me.role === 'teacher') await loadStaff();
     else if (me.role === 'student') await loadStudent();
     else await loadParent();
   } catch (e) { $('#app').innerHTML = `<div class="phone"><div class="empty">Ma'lumot yuklanmadi: ${esc(e.message)}<br><button class="btn s" data-act="reload" style="margin-top:12px">Qayta urinish</button></div></div>`; return; }
@@ -183,14 +183,14 @@ async function loadStaff() {
     q(sb.from('class_teachers').select('*')),
     q(sb.from('groups').select('*').order('name')),
     q(sb.from('students').select('*')),
-    q(sb.from('profiles').select('id, role, login, full_name')),
+    q(sb.from('profiles').select('id, role, login, full_name, is_active, is_super')),
     q(sb.from('assignments').select('*').order('created_at', {ascending:false})),
     q(sb.from('submissions').select('*, submission_grades(*)').order('submitted_at', {ascending:false})),
     q(sb.rpc('my_student_scores'))
   ]);
   const [lessons, feedback, ann, sessions, att] = await Promise.all([
     q(sb.from('lessons').select('*, units(title,position), lesson_sections(*)').order('position')),
-    me.role === 'head_teacher' ? q(sb.from('feedback').select('*').order('created_at', {ascending:false})) : [],
+    isAdmin() ? q(sb.from('feedback').select('*').order('created_at', {ascending:false})) : [],
     safe(sb.from('announcements').select('*').order('created_at', {ascending:false}).limit(30)),
     safe(sb.from('live_sessions').select('*').order('starts_at')),
     safe(sb.from('attendance').select('*'))
@@ -212,7 +212,12 @@ async function loadStaff() {
     safe(sb.from('trainings').select('*').order('starts_at', {ascending:false})),
     safe(sb.from('training_attendance').select('*'))
   ]);
-  D = {classes, ct, groups, students, P, assignments, subs, score, lessons, feedback, ann, sessions, att, wt, wtr, badges, sbadges, boxes, weekly, hof, comp, obs, trainings, tatt};
+  const [msgs, audit, ps] = await Promise.all([
+    me.role === 'teacher' ? safe(sb.from('messages').select('*').order('created_at').limit(1000)) : [],
+    isAdmin() ? safe(sb.from('audit_log').select('*').order('created_at', {ascending:false}).limit(200)) : [],
+    me.role === 'teacher' ? safe(sb.from('parent_students').select('*')) : []
+  ]);
+  D = {classes, ct, groups, students, P, assignments, subs, score, lessons, feedback, ann, sessions, att, wt, wtr, badges, sbadges, boxes, weekly, hof, comp, obs, trainings, tatt, msgs, audit, ps};
 }
 async function loadStudent() {
   const st = await q(sb.from('students').select('*').eq('profile_id', me.id).maybeSingle());
@@ -271,11 +276,12 @@ async function loadParent() {
   const [badges, sbadges, uzr] = await Promise.all([safe(sb.from('badges').select('*')), safe(sb.from('student_badges').select('*').eq('student_id', active)),
     subs.length ? safe(sb.from('submission_grades').select('submission_id, feedback_uz').in('submission_id', subs.map(s => s.id)).not('feedback_uz', 'is', null)) : []]);
   const uz = Object.fromEntries(uzr.map(x => [x.submission_id, x.feedback_uz]));
-  D = {kids, active, kid, group, assignments, subs, grades, streak, board, ann, sessions, att, badges, sbadges, uz};
+  const [msgs, teachers] = await Promise.all([safe(sb.from('messages').select('*').order('created_at').limit(1000)), safe(sb.rpc('my_child_teachers'))]);
+  D = {kids, active, kid, group, assignments, subs, grades, streak, board, ann, sessions, att, badges, sbadges, uz, msgs, teachers};
 }
 
 /* ---------------- staff helpers ---------------- */
-const myClasses = () => me.role === 'head_teacher' ? D.classes : D.classes.filter(c => D.ct.some(x => x.class_id === c.id && x.teacher_id === me.id));
+const myClasses = () => (isAdmin() || isDir()) ? D.classes : D.classes.filter(c => D.ct.some(x => x.class_id === c.id && x.teacher_id === me.id));
 const classGroups = cid => D.groups.filter(g => g.class_id === cid);
 const myGroups = () => myClasses().flatMap(c => classGroups(c.id));
 const groupStudents = gid => D.students.filter(s => s.group_id === gid);
@@ -291,10 +297,140 @@ function stStatus(sid, gid) {
   return ['ok', "Reja bo'yicha"];
 }
 
+/* ---------------- admin / direktor / xabarlar ---------------- */
+const isAdmin = () => !!me && (me.role === 'admin' || me.role === 'head_teacher');
+const isDir = () => !!me && me.role === 'director';
+const isSuper = () => isAdmin() && !!me.is_super;
+const isAdminRole = r => r === 'admin' || r === 'head_teacher';
+const acc = {role: 'all', q: ''};
+const ROLE_ORDER = ['admin', 'head_teacher', 'director', 'teacher', 'student', 'parent'];
+function accRows() {
+  const qq = acc.q.trim().toLowerCase();
+  return Object.values(D.P).filter(p => (acc.role === 'all' || p.role === acc.role || (acc.role === 'admin' && isAdminRole(p.role))) && (!qq || (p.full_name || '').toLowerCase().includes(qq) || (p.login || '').toLowerCase().includes(qq)))
+    .sort((a, b) => ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role) || String(a.full_name).localeCompare(String(b.full_name)));
+}
+function accTable() {
+  const rows = accRows();
+  if (!rows.length) return `<div class="empty">Hech kim topilmadi.</div>`;
+  return `<table><tr><th>Ism</th><th>Login</th><th>Rol</th><th>Holat</th><th></th></tr>${rows.slice(0, 300).map(p => {
+    const self = p.id === me.id; const can = !self && (!isAdminRole(p.role) || isSuper()); const off = p.is_active === false;
+    const extra = p.role === 'student' ? (() => { const s = D.students.find(x => x.profile_id === p.id); const g = s && D.groups.find(x => x.id === s.group_id); return g ? ' · ' + esc(g.name) : ''; })() : '';
+    return `<tr style="${off ? 'opacity:.55' : ''}"><td><b>${esc(p.full_name)}</b>${self ? ' <span class="muted">(siz)</span>' : ''}</td><td class="muted">${esc(p.login)}</td>
+      <td>${esc(ROLE_UZ[p.role] || p.role)}${isAdminRole(p.role) && p.is_super ? ' <span class="pill p-info">Bosh</span>' : ''}<span class="muted">${extra}</span></td>
+      <td>${off ? '<span class="pill p-bad">Bloklangan</span>' : '<span class="pill p-ok">Faol</span>'}</td>
+      <td>${can ? `<div class="row" style="gap:6px;flex-wrap:nowrap"><button class="btn sm o" data-act="accReset" data-id="${p.id}">Parol</button><button class="btn sm ${off ? 's' : 't'}" data-act="accActive" data-id="${p.id}" data-on="${off ? 1 : 0}">${off ? 'Faollashtirish' : 'Bloklash'}</button></div>` : ''}</td></tr>`; }).join('')}</table>`;
+}
+function accountsView() {
+  const all = Object.values(D.P); const cnt = r => all.filter(p => r === 'admin' ? isAdminRole(p.role) : p.role === r).length;
+  const tabs = [['all', 'Hammasi', all.length], ['admin', 'Adminlar', cnt('admin')], ['director', 'Direktor', cnt('director')], ['teacher', "O'qituvchilar", cnt('teacher')], ['student', "O'quvchilar", cnt('student')], ['parent', 'Ota-onalar', cnt('parent')]];
+  return `<div class="between"><h1 style="font-size:28px">Akkauntlar</h1><button class="btn p" data-act="accNew">+ Akkaunt ochish</button></div>
+  <p class="muted" style="margin:0">Barcha login va parollar shu yerda boshqariladi. O'chirish o'rniga <b>bloklash</b> ishlatiladi — natijalar tarixda saqlanib qoladi.${isSuper() ? '' : ' Adminlarni faqat bosh admin boshqaradi.'}</p>
+  <div class="row" style="gap:6px">${tabs.map(([k, l, n]) => `<button class="btn sm ${acc.role === k ? 'p' : 'o'}" data-act="accTab" data-id="${k}">${l} <span class="num">${n}</span></button>`).join('')}</div>
+  <input id="accQ" placeholder="Ism yoki login bo'yicha qidirish…" value="${esc(acc.q)}" style="max-width:360px">
+  <div class="card tbl-wrap" id="accList">${accTable()}</div>`;
+}
+const AUD_ACT = {INSERT: "qo'shdi", UPDATE: "o'zgartirdi", DELETE: "o'chirdi", CREATE_ACCOUNT: 'akkaunt ochdi', RESET_PASSWORD: 'parolni tikladi', DEACTIVATE: 'blokladi', ACTIVATE: 'faollashtirdi'};
+const AUD_TBL = {profiles: 'Profil', students: "O'quvchi", classes: 'Sinf', class_teachers: "Sinf o'qituvchisi", groups: 'Guruh', parent_students: 'Ota-ona bog\'lanishi', submission_grades: 'Baho', assignments: 'Uy vazifa', settings: 'Sozlama', accounts: 'Akkaunt'};
+function audDetails(x) {
+  const d = x.details || {}; const name = id => D.P[id]?.full_name || '';
+  if (x.table_name === 'accounts') return esc([d.full_name, d.login && '(' + d.login + ')', d.role && ROLE_UZ[d.role]].filter(Boolean).join(' '));
+  if (x.action === 'UPDATE') return Object.entries(d).slice(0, 4).map(([k, v]) => `<span class="muted">${esc(k)}:</span> ${esc(String(v?.old ?? '—').slice(0, 40))} → <b>${esc(String(v?.new ?? '—').slice(0, 40))}</b>`).join('<br>');
+  const parts = [d.full_name, d.name, d.title, d.login, d.final_score != null && d.final_score + ' ball', d.teacher_id && name(d.teacher_id), d.student_id && name(d.student_id), d.profile_id && name(d.profile_id), d.parent_id && name(d.parent_id)].filter(Boolean);
+  return esc(parts.join(' · ').slice(0, 160));
+}
+function auditView() {
+  const L = D.audit || [];
+  return `<h1 style="font-size:28px">O'zgarishlar jurnali</h1><p class="muted" style="margin:0">Kim, qachon, nimani o'zgartirgani: akkauntlar, sinflar, guruhlar, baholar, uy vazifalar. Oxirgi ${L.length} ta yozuv.</p>
+  <div class="card tbl-wrap">${L.length ? `<table><tr><th>Vaqt</th><th>Kim</th><th>Amal</th><th>Nima</th><th>Tafsilot</th></tr>${L.map(x => `<tr><td class="muted" style="white-space:nowrap">${fmt(x.created_at)}</td><td>${esc(D.P[x.actor_id]?.full_name || 'Tizim')}</td><td>${esc(AUD_ACT[x.action] || x.action)}</td><td>${esc(AUD_TBL[x.table_name] || x.table_name)}</td><td style="font-size:13px">${audDetails(x)}</td></tr>`).join('')}</table>` : `<div class="empty">Hali yozuv yo'q.</div>`}</div>`;
+}
+/* direktor: faqat ko'radi */
+function teacherStats(t) {
+  const cs = D.classes.filter(c => D.ct.some(x => x.class_id === c.id && x.teacher_id === t.id));
+  const gids = new Set(cs.flatMap(c => classGroups(c.id)).map(g => g.id));
+  const st = D.students.filter(s => gids.has(s.group_id));
+  const hw = D.assignments.filter(a => gids.has(a.target_group_id));
+  const wk = hw.filter(a => Date.now() - new Date(a.created_at) < 7 * 864e5).length;
+  const subs = D.subs.filter(s => hw.some(a => a.id === s.assignment_id));
+  const wait = subs.filter(s => s.status === 'submitted' || s.status === 'ai_checked').length;
+  const sc = st.map(s => Number((D.score[s.profile_id] || {}).score || 0)).filter(x => x > 0);
+  const avg = sc.length ? Math.round(sc.reduce((a, x) => a + x, 0) / sc.length) : 0;
+  const lessons = D.lessons.filter(l => l.owner_id === t.id && !l.is_template).length;
+  return {cs, st, hw, wk, wait, avg, lessons};
+}
+function dirHome() {
+  const teachers = Object.values(D.P).filter(p => p.role === 'teacher' && p.is_active !== false);
+  const scores = Object.values(D.score).sort((a, b) => b.score - a.score);
+  const avg = scores.length ? Math.round(scores.reduce((a, x) => a + Number(x.score), 0) / scores.length) : 0;
+  const wait = D.subs.filter(s => s.status === 'submitted' || s.status === 'ai_checked').length;
+  const wk = D.assignments.filter(a => Date.now() - new Date(a.created_at) < 7 * 864e5).length;
+  const ts = teachers.map(t => ({t, x: teacherStats(t)}));
+  const warn = ts.filter(({x}) => x.wait >= 3 || (x.st.length && !x.wk));
+  return `<h1 style="font-size:28px">Maktab holati</h1><p class="muted" style="margin:0">Direktor paneli — faqat ko'rish uchun.</p>
+    <div class="kpis">${kpi("O'quvchilar", D.students.length)}${kpi("O'qituvchilar", teachers.length)}${kpi('Sinflar', D.classes.length)}${kpi("O'rtacha ball", avg)}${kpi('Bu hafta vazifa', wk)}${kpi('Tekshirilmagan', wait, wait ? 'var(--warn)' : '')}</div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+      <section class="card stack"><h2 style="font-size:18px">Maktab bo'yicha top-5</h2><div class="lb">${scores.slice(0, 5).map((x, i) => `<div class="lb-row"><span class="medal" style="background:${medal(i)}">${i + 1}</span><span class="n">${esc(x.full_name)}</span><b class="num">${x.score}</b></div>`).join('') || `<div class="empty">Hali ball yo'q</div>`}</div></section>
+      <section class="card stack"><h2 style="font-size:18px">E'tibor kerak</h2>${warn.map(({t, x}) => `<div class="between"><span>${esc(t.full_name)}</span><span class="row" style="gap:6px">${x.wait >= 3 ? `<span class="pill p-warn">${x.wait} ta tekshirilmagan</span>` : ''}${x.st.length && !x.wk ? '<span class="pill p-bad">7 kunda vazifa yo\'q</span>' : ''}</span></div>`).join('') || `<div class="empty">Hammasi joyida ✓</div>`}</section></div>
+    ${compCard([])}`;
+}
+function dirTeachers() {
+  const ts = Object.values(D.P).filter(p => p.role === 'teacher');
+  return `<h1 style="font-size:28px">O'qituvchilar faoliyati</h1><p class="muted" style="margin:0">Har bir o'qituvchining sinflari, bergan vazifalari, tekshirish tezligi va o'quvchilari natijasi.</p>
+  <div class="card tbl-wrap">${ts.length ? `<table><tr><th>O'qituvchi</th><th>Sinflari</th><th>O'quvchi</th><th>Vazifa (jami / 7 kun)</th><th>Tekshirilmagan</th><th>Darslari</th><th>O'rtacha ball</th></tr>${ts.map(t => { const x = teacherStats(t);
+    return `<tr style="${t.is_active === false ? 'opacity:.55' : ''}"><td><b>${esc(t.full_name)}</b></td><td>${x.cs.map(c => esc(c.name)).join(', ') || '—'}</td><td class="num">${x.st.length}</td><td class="num">${x.hw.length} / ${x.wk}</td><td>${x.wait ? `<span class="pill p-warn">${x.wait}</span>` : '<span class="pill p-ok">0</span>'}</td><td class="num">${x.lessons}</td><td class="num"><b>${x.avg}</b></td></tr>`; }).join('')}</table>` : `<div class="empty">Hali o'qituvchi yo'q.</div>`}</div>
+  ${(D.obs || []).length ? `<section class="card stack"><h2 style="font-size:18px">Dars kuzatuvlari (o'rtacha / 5)</h2>${ts.map(t => { const os = D.obs.filter(o => o.teacher_id === t.id); return os.length ? `<div class="between"><span>${esc(t.full_name)}</span><span class="num"><b>${(os.reduce((a, o) => a + Number(o.average_score), 0) / os.length).toFixed(1)}</b> <span class="muted">· ${os.length} ta</span></span></div>` : ''; }).join('')}</section>` : ''}`;
+}
+function dirClasses() {
+  return `<h1 style="font-size:28px">Sinflar natijasi</h1><p class="muted" style="margin:0">Har sinf bo'yicha o'quvchilar bali, vazifa bajarilishi va holati.</p>
+  ${D.classes.length ? D.classes.map(c => { const gs = classGroups(c.id); const st = gs.flatMap(g => groupStudents(g.id).map(s => ({s, g})));
+    const r = st.map(({s}) => D.score[s.profile_id]).filter(Boolean).sort((a, b) => b.score - a.score);
+    const avg = r.length ? Math.round(r.reduce((a, x) => a + Number(x.score), 0) / r.length) : 0;
+    const hw = D.assignments.filter(a => gs.some(g => g.id === a.target_group_id)); const need = hw.reduce((a, h) => a + groupStudents(h.target_group_id).length, 0);
+    const done = D.subs.filter(s => hw.some(h => h.id === s.assignment_id)).length; const pct = need ? Math.round(done / need * 100) : 0;
+    const light = {ok: 0, warn: 0, bad: 0}; st.forEach(({s, g}) => light[stStatus(s.profile_id, g.id)[0]]++);
+    return `<section class="card stack"><div class="between"><div><h2 style="font-size:20px">${esc(c.name)}</h2><div class="muted" style="font-size:13px">${classTeachers(c.id).map(t => esc(t.full_name)).join(', ') || "O'qituvchi biriktirilmagan"} · ${st.length} o'quvchi</div></div>
+      <div class="row" style="gap:6px"><span class="pill p-info">O'rtacha ${avg}</span><span class="pill p-info">Vazifa ${pct}%</span><span class="pill p-ok">${light.ok}</span><span class="pill p-warn">${light.warn}</span><span class="pill p-bad">${light.bad}</span></div></div>
+      ${st.length ? `<details><summary class="muted" style="cursor:pointer">O'quvchilar ro'yxati</summary><div class="tbl-wrap" style="margin-top:8px"><table><tr><th>O'quvchi</th><th>Guruh</th><th>Holat</th><th>Ball</th><th>Streak</th></tr>${st.sort((a, b) => Number((D.score[b.s.profile_id] || {}).score || 0) - Number((D.score[a.s.profile_id] || {}).score || 0)).map(({s, g}) => { const x = stStatus(s.profile_id, g.id); const sc = D.score[s.profile_id] || {};
+        return `<tr><td><b>${esc(D.P[s.profile_id]?.full_name)}</b></td><td>${esc(g.name)}</td><td><span class="pill p-${x[0]}">${esc(x[1])}</span></td><td class="num">${sc.score ?? '—'}</td><td class="num">${sc.streak || 0}</td></tr>`; }).join('')}</table></div></details>` : ''}</section>`; }).join('') : `<div class="empty">Hali sinf yo'q.</div>`}`;
+}
+/* xabarlar: o'qituvchi <-> ota-ona */
+const unread = () => (D.msgs || []).filter(m => m.recipient_id === me.id && !m.read_at).length;
+function threads() {
+  const map = new Map();
+  (D.msgs || []).forEach(m => { const other = m.sender_id === me.id ? m.recipient_id : m.sender_id; const k = other + '|' + (m.student_id || '');
+    const t = map.get(k) || {other, student: m.student_id, last: null, n: 0}; t.last = m; if (m.recipient_id === me.id && !m.read_at) t.n++; map.set(k, t); });
+  return [...map.values()].sort((a, b) => String(b.last.created_at).localeCompare(String(a.last.created_at)));
+}
+const personName = id => D.P?.[id]?.full_name || (D.teachers || []).find(t => t.teacher_id === id)?.full_name || 'Foydalanuvchi';
+const studentName = id => D.P?.[id]?.full_name || (D.kids || []).find(k => k.profile_id === id)?.name || '';
+function threadList(empty) {
+  const ts = threads();
+  return ts.length ? ts.map(t => `<button class="card between" style="text-align:left;width:100%;cursor:pointer;border:1px solid var(--border)" data-act="msgOpen" data-id="${t.other}" data-st="${t.student || ''}">
+    <div style="min-width:0"><b>${esc(personName(t.other))}</b>${t.student ? ` <span class="muted" style="font-size:13px">· ${esc(studentName(t.student))}</span>` : ''}<div class="muted" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${t.last.sender_id === me.id ? 'Siz: ' : ''}${esc(t.last.body.slice(0, 80))}</div></div>
+    <span class="row" style="gap:6px;flex-wrap:nowrap"><span class="muted" style="font-size:12px">${fmt(t.last.created_at)}</span>${t.n ? `<span class="pill p-warn">${t.n}</span>` : ''}</span></button>`).join('') : `<div class="empty">${empty}</div>`;
+}
+function teacherMessagesView() {
+  return `<div class="between"><h1 style="font-size:28px">Xabarlar</h1><button class="btn p" data-act="msgNew">+ Ota-onaga yozish</button></div>
+  <p class="muted" style="margin:0">Faqat o'z guruhlaringizdagi o'quvchilarning ota-onalari bilan yozishasiz. Ota-ona javobi shu yerga keladi.</p>${threadList("Hali xabar yo'q. «+ Ota-onaga yozish» tugmasini bosing.")}`;
+}
+function parentMessages() {
+  const ts = D.teachers || [];
+  return `<h1 style="font-size:22px">Xabarlar</h1>${threadList("Hali xabar yo'q.")}
+  ${ts.length ? `<div class="card stack"><b>O'qituvchiga yozish</b>${ts.map(t => `<button class="btn s" data-act="msgOpen" data-id="${t.teacher_id}" data-st="${t.student_id}">✉️ ${esc(t.full_name)} <span style="opacity:.75">· ${esc(t.student_name)}</span></button>`).join('')}</div>` : ''}`;
+}
+async function loadMsgs() { D.msgs = await safe(sb.from('messages').select('*').order('created_at').limit(1000)); }
+function openThread(other, student) {
+  const list = (D.msgs || []).filter(m => (m.sender_id === other || m.recipient_id === other) && (m.student_id || '') === (student || ''));
+  modal(`<div class="between"><h2 style="font-size:18px">✉️ ${esc(personName(other))}</h2><button class="btn sm o" data-act="msgClose">Yopish</button></div>${student ? `<div class="muted" style="font-size:13px;margin-top:-6px">O'quvchi: ${esc(studentName(student))}</div>` : ''}
+  <div id="msgBox" class="stack" style="max-height:50vh;overflow:auto;gap:8px">${list.map(m => { const mine = m.sender_id === me.id; return `<div style="max-width:85%;justify-self:${mine ? 'end' : 'start'};background:${mine ? 'var(--primary)' : 'var(--bg)'};color:${mine ? '#fff' : 'inherit'};border-radius:14px;padding:8px 12px"><div style="white-space:pre-wrap">${esc(m.body)}</div><div style="font-size:11px;opacity:.7;text-align:right">${fmt(m.created_at)}${mine && m.read_at ? ' · o\'qildi' : ''}</div></div>`; }).join('') || '<div class="muted">Hali xabar yo\'q. Birinchi bo\'lib yozing.</div>'}</div>
+  <form id="msgForm" data-id="${other}" data-st="${student || ''}" class="stack"><textarea id="msgT" maxlength="2000" required placeholder="Xabaringiz…" style="min-height:80px"></textarea><button class="btn p" type="submit">Yuborish</button></form>`);
+  const box = $('#msgBox'); if (box) box.scrollTop = box.scrollHeight;
+  if (list.some(m => m.recipient_id === me.id && !m.read_at)) sb.rpc('mark_messages_read', {p_other: other}).then(() => { list.forEach(m => { if (m.recipient_id === me.id && !m.read_at) m.read_at = new Date().toISOString(); }); });
+}
+
 /* ---------------- views ---------------- */
 function render() {
   if (!me) { $('#app').innerHTML = loginView(); return; }
-  $('#app').innerHTML = (me.role === 'head_teacher' || me.role === 'teacher') ? staff() : me.role === 'student' ? studentView() : parentView();
+  $('#app').innerHTML = (isAdmin() || isDir() || me.role === 'teacher') ? staff() : me.role === 'student' ? studentView() : parentView();
 }
 function loginView() {
   return `<div class="login"><section class="hero">
@@ -307,25 +443,27 @@ function loginView() {
     <div class="field"><label for="pw">Parol</label><input id="pw" type="password" autocomplete="current-password" required></div>
     <div class="err" id="lerr"></div>
     <button class="btn p" type="submit" id="lbtn">Kirish</button>
-    <p class="muted" style="font-size:13px;margin:0">Login yo'qmi yoki parolni unutdingizmi? O'qituvchingizga murojaat qiling.</p>
+    <p class="muted" style="font-size:13px;margin:0">Login yo'qmi yoki parolni unutdingizmi? Maktab administratoriga murojaat qiling.</p>
   </form></div></div>`;
 }
 
 function staff() {
-  const head = me.role === 'head_teacher';
+  const head = isAdmin();
   const items = head
-    ? [['home','Bosh sahifa'],['teachers',"O'qituvchilar"],['classes','Sinflar'],['lessons','Namuna darslar'],['live','Jonli darslar'],['homework','Uy vazifalar'],['check','Tekshirish'],['watch','Watching Time'],['announce',"E'lonlar"],['awards','Nishonlar'],['rating','Reyting'],['observe','Dars kuzatuvi'],['trainings','Treninglar'],['report','Hisobotlar'],['feedback','Fikrlar']]
-    : [['home','Bosh sahifa'],['classes','Mening sinflarim'],['lessons','Darslarim'],['live','Jonli darslar'],['homework','Uy vazifalar'],['check','Tekshirish'],['watch','Watching Time'],['announce',"E'lonlar"],['awards','Nishonlar'],['rating','Reyting'],['observe','Kuzatuvlarim'],['trainings','Treninglar'],['report','Hisobot']];
+    ? [['home','Bosh sahifa'],['accounts','Akkauntlar'],['teachers',"O'qituvchilar"],['classes','Sinflar'],['lessons','Namuna darslar'],['announce',"E'lonlar"],['rating','Reyting'],['observe','Dars kuzatuvi'],['trainings','Treninglar'],['report','Hisobotlar'],['feedback','Muammolar'],['audit','Jurnal']]
+    : isDir()
+    ? [['home','Umumiy holat'],['dteachers',"O'qituvchilar"],['dclasses','Sinflar natijasi'],['rating','Reyting'],['observe','Dars kuzatuvlari'],['report','Hisobotlar']]
+    : [['home','Bosh sahifa'],['classes','Mening sinflarim'],['lessons','Darslarim'],['live','Jonli darslar'],['homework','Uy vazifalar'],['check','Tekshirish'],['messages','Xabarlar'],['watch','Watching Time'],['announce',"E'lonlar"],['awards','Nishonlar'],['rating','Reyting'],['observe','Kuzatuvlarim'],['trainings','Treninglar'],['report','Hisobot']];
   if (!view || !items.some(i => i[0] === view)) view = 'home';
   const pc = pending().length;
-  const nav = items.map(([k, l]) => `<button class="nav ${view === k ? 'on' : ''}" data-nav="${k}">${l}${k === 'check' && pc ? `<span class="pill p-warn">${pc}</span>` : ''}</button>`).join('');
-  const body = ({home: head ? headHome : teacherHome, teachers: headTeachers, classes: classesView, lessons: lessonsView, homework: homeworkView, check: checkView, rating: ratingView, feedback: feedbackView, announce: announceView, live: liveView, watch: watchView, awards: awardsView, observe: observeView, trainings: trainingsView, report: reportView})[view]();
+  const nav = items.map(([k, l]) => `<button class="nav ${view === k ? 'on' : ''}" data-nav="${k}">${l}${k === 'check' && pc ? `<span class="pill p-warn">${pc}</span>` : ''}${k === 'messages' && unread() ? `<span class="pill p-warn">${unread()}</span>` : ''}${k === 'feedback' && (D.feedback || []).filter(f => f.status !== 'done').length ? `<span class="pill p-warn">${D.feedback.filter(f => f.status !== 'done').length}</span>` : ''}</button>`).join('');
+  const body = ({home: head ? headHome : isDir() ? dirHome : teacherHome, accounts: accountsView, audit: auditView, dteachers: dirTeachers, dclasses: dirClasses, messages: teacherMessagesView, teachers: headTeachers, classes: classesView, lessons: lessonsView, homework: homeworkView, check: checkView, rating: ratingView, feedback: feedbackView, announce: announceView, live: liveView, watch: watchView, awards: awardsView, observe: observeView, trainings: trainingsView, report: reportView})[view]();
   return `<div class="shell"><aside class="side"><div class="brand" style="color:var(--primary)">${STAR}<b>NORTHSTAR</b></div>${nav}
-    <div class="me"><b>${esc(me.full_name)}</b><div class="muted">${ROLE_UZ[me.role]} · ${esc(me.login)}</div><div class="row" style="margin-top:8px;gap:6px"><button class="btn sm o" data-act="pwOpen">Parol</button><button class="btn sm o" data-act="tgLink" title="Telegram'ga ulash">📲</button><button class="btn sm o" data-act="logout">Chiqish</button></div></div></aside>
+    <div class="me"><b>${esc(me.full_name)}</b><div class="muted">${ROLE_UZ[me.role]}${isSuper() ? ' (bosh)' : ''} · ${esc(me.login)}</div><div class="row" style="margin-top:8px;gap:6px"><button class="btn sm o" data-act="pwOpen">Parol</button><button class="btn sm o" data-act="tgLink" title="Telegram'ga ulash">📲</button><button class="btn sm o" data-act="logout">Chiqish</button></div></div></aside>
     <div class="topbar">${nav}<button class="nav" data-act="logout">Chiqish</button></div>
-    <main class="main">${body}</main></div>${FB_BTN}`;
+    <main class="main">${body}</main></div>${head ? '' : FB_BTN}`;
 }
-const FB_BTN = `<button class="btn g fb-btn" data-act="fbOpen" aria-label="Fikr bildirish">💬 Fikr bildirish</button>`;
+const FB_BTN = `<button class="btn g fb-btn" data-act="fbOpen" aria-label="Muammo yoki taklif">💬 Muammo / taklif</button>`;
 const SEC_UZ = {warm_up:'Warm-up', vocabulary:'Vocabulary', grammar:'Grammar', reading:'Reading', listening:'Listening', speaking:'Speaking', writing:'Writing', quiz:'Quiz'};
 function lessonCard(l, actions) {
   return `<div class="card stack"><div class="between"><b>${esc(l.title)}</b>${l.is_template ? '<span class="pill p-info">Namuna</span>' : ''}</div>
@@ -333,7 +471,7 @@ function lessonCard(l, actions) {
     <div class="row"><button class="btn sm s" data-act="openLesson" data-id="${l.id}">Ochish</button>${actions || ''}</div></div>`;
 }
 function lessonsView() {
-  const head = me.role === 'head_teacher';
+  const head = isAdmin();
   const mine = D.lessons.filter(l => l.owner_id === me.id && !l.is_template);
   const tpl = D.lessons.filter(l => l.is_template);
   return `<div class="between"><h1 style="font-size:28px">${head ? 'Namuna darslar' : 'Darslarim'}</h1><button class="btn p" data-act="newLesson">+ Dars yaratish</button></div>
@@ -345,7 +483,7 @@ function lessonsView() {
       return `<details class="card" ${i === 0 ? 'open' : ''}><summary style="cursor:pointer;font-weight:700">${esc(u.title || 'Unit')} <span class="muted" style="font-weight:500">· ${ls.length} dars</span></summary><div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr));margin-top:12px">${ls.map(l => lessonCard(l, head ? '' : (mine.some(m => m.copied_from === l.id) ? '<span class="pill p-ok">Nusxa olingan</span>' : `<button class="btn sm p" data-act="copyLesson" data-id="${l.id}">Nusxa olish</button>`))).join('')}</div></details>`; }).join('') || `<div class="empty">Namuna dars yo'q</div>`; })()}`;
 }
 function feedbackView() {
-  return `<h1 style="font-size:28px">Fikrlar</h1><p class="muted" style="margin:0">Foydalanuvchilar «Fikr bildirish» tugmasi orqali yozgan takliflar.</p>
+  return `<h1 style="font-size:28px">Muammolar va takliflar</h1><p class="muted" style="margin:0">O'qituvchi, o'quvchi, ota-ona va direktor «Muammo / taklif» tugmasi orqali yozgan xabarlar. Hal qilinganini belgilang.</p>
   ${D.feedback.length ? D.feedback.map(f => `<div class="card stack"><div class="between"><b>${esc(D.P[f.author_id]?.full_name || 'Foydalanuvchi')}</b><span class="muted" style="font-size:13px">${fmt(f.created_at)} · ${esc(f.page || '')}</span></div><div style="white-space:pre-wrap">${esc(f.body)}</div><div>${f.status === 'done' ? '<span class="pill p-ok">Bajarildi</span>' : `<button class="btn sm s" data-act="fbDone" data-id="${f.id}">Bajarildi deb belgilash</button>`}</div></div>`).join('') : `<div class="empty">Hali fikr yo'q.</div>`}`;
 }
 function announceView() {
@@ -373,7 +511,7 @@ function badgeChips(list) {
 }
 function watchView() {
   const cids = new Set(myClasses().map(c => c.id));
-  const list = (D.wt || []).filter(w => !w.class_id || cids.has(w.class_id) || me.role === 'head_teacher');
+  const list = (D.wt || []).filter(w => !w.class_id || cids.has(w.class_id) || isAdmin());
   return `<div class="between"><h1 style="font-size:28px">Watching Time</h1><button class="btn p" data-act="newWatch">+ Video qo'shish</button></div>
   <p class="muted" style="margin:0">Haftalik video + savollar. O'quvchi ko'rib, javob beradi: 60% dan yuqori natija — haftalik reytingga +3 bonus ball.</p>
   ${list.length ? list.map(w => { const res = (D.wtr || []).filter(r => r.watching_time_id === w.id); const cls = (D.classes || []).find(c => c.id === w.class_id);
@@ -398,10 +536,10 @@ function awardsView() {
 }
 function weeklyHistory() {
   const gids = new Set(myGroups().map(g => g.id));
-  const rows = (D.weekly || []).filter(r => gids.has(r.group_id) || me.role === 'head_teacher');
+  const rows = (D.weekly || []).filter(r => gids.has(r.group_id) || isAdmin());
   const weeks = [...new Set(rows.map(r => r.week_start))].slice(0, 4);
   const hof = (D.hof || []).filter(h => myClasses().some(c => c.id === h.class_id));
-  return `<section class="card stack"><div class="between"><h2 style="font-size:18px">Saqlangan haftalar</h2><button class="btn sm s" data-act="saveWeek">Bu haftani hozir saqlash</button></div>
+  return `<section class="card stack"><div class="between"><h2 style="font-size:18px">Saqlangan haftalar</h2>${isDir() ? '' : '<button class="btn sm s" data-act="saveWeek">Bu haftani hozir saqlash</button>'}</div>
   <p class="muted" style="margin:0;font-size:13px">Har yakshanba 23:55 da avtomatik saqlanadi (bonuslar bilan). Oy oxirida har sinfning top-3 i Hall of Fame'ga tushadi.</p>
   ${weeks.length ? weeks.map(w => `<details ${w === weeks[0] ? 'open' : ''}><summary style="cursor:pointer;font-weight:600">${fmt(w).split(',')[0]} haftasi</summary><div class="lb" style="margin-top:8px">${rows.filter(r => r.week_start === w).sort((a, b) => a.class_rank - b.class_rank).slice(0, 10).map(r => `<div class="lb-row"><span class="medal" style="background:${medal(r.class_rank - 1)}">${r.class_rank}</span><span class="n">${esc(r.full_name)}</span><span class="muted" style="font-size:12px">${r.bonus_total ? '+' + r.bonus_total + ' bonus' : ''}</span><b class="num">${Number(r.total_score)}</b></div>`).join('')}</div></details>`).join('') : `<div class="empty">Hali saqlangan hafta yo'q.</div>`}
   ${hof.length ? `<h3 style="font-size:16px;margin-top:8px">🏛 Hall of Fame</h3>${hof.map(h => `<div class="between"><span>${['🥇','🥈','🥉'][h.rank - 1] || h.rank} ${esc(D.P[h.student_id]?.full_name || '')}</span><span class="muted">${OYLAR[new Date(h.month).getMonth()]} · ${Number(h.score)}</span></div>`).join('')}` : ''}</section>`;
@@ -458,7 +596,7 @@ function headTeachers() {
     return `<tr><td><b>${esc(t.full_name)}</b></td><td class="muted">${esc(t.login)}</td><td>${cs.map(c => esc(c.name)).join(', ') || '—'}</td><td class="num">${n}</td></tr>`; }).join('')}</table>` : `<div class="empty">Hali o'qituvchi qo'shilmagan.</div>`}</div>`;
 }
 function classesView() {
-  const head = me.role === 'head_teacher';
+  const head = isAdmin();
   const cs = myClasses();
   return `<div class="between"><h1 style="font-size:28px">${head ? 'Sinflar' : 'Mening sinflarim'}</h1>${head ? '<button class="btn p" data-act="newClass">+ Sinf yaratish</button>' : ''}</div>
   ${cs.length ? cs.map(c => `<section class="card stack"><div class="between"><div><h2 style="font-size:20px">${esc(c.name)}</h2><div class="muted" style="font-size:13px">${classTeachers(c.id).map(t => esc(t.full_name)).join(', ') || "O'qituvchi biriktirilmagan"}</div></div>
@@ -504,8 +642,8 @@ function ratingView() {
 }
 const OBS_K = [['goal_clarity', 'Dars maqsadi aniqligi'], ['talk_time_ratio', "O'quvchi gapirish vaqti"], ['student_engagement', "O'quvchilar faolligi"], ['feedback_quality', 'Izoh (feedback) sifati'], ['time_management', 'Vaqtni boshqarish']];
 function observeView() {
-  const head = me.role === 'head_teacher';
-  const list = (D.obs || []).filter(o => head || o.teacher_id === me.id);
+  const head = isAdmin();
+  const list = (D.obs || []).filter(o => head || isDir() || o.teacher_id === me.id);
   const teachers = Object.values(D.P).filter(p => p.role === 'teacher');
   return `<div class="between"><h1 style="font-size:28px">${head ? 'Dars kuzatuvi' : 'Kuzatuvlarim'}</h1>${head ? '<button class="btn p" data-act="newObs">+ Kuzatuv varaqasi</button>' : ''}</div>
   <p class="muted" style="margin:0">${head ? "Darsni 5 mezon bo'yicha (1–5) baholang va keyingi qadamni yozing. O'qituvchi o'z natijasini ko'radi." : "Head teacher darslaringizni kuzatgan natijalar va keyingi qadamlar."}</p>
@@ -516,7 +654,7 @@ function observeView() {
     ${o.comment ? `<div style="font-size:14px">💬 ${esc(o.comment)}</div>` : ''}${o.next_step ? `<div style="font-size:14px;color:var(--primary)">➡️ Keyingi qadam: ${esc(o.next_step)}</div>` : ''}</div>`).join('') : `<div class="empty">Hali kuzatuv yo'q.</div>`}`;
 }
 function trainingsView() {
-  const head = me.role === 'head_teacher'; const teachers = Object.values(D.P).filter(p => p.role === 'teacher');
+  const head = isAdmin(); const teachers = Object.values(D.P).filter(p => p.role === 'teacher');
   const ts = D.trainings || [];
   return `<div class="between"><h1 style="font-size:28px">Treninglar</h1>${head ? '<button class="btn p" data-act="newTraining">+ Trening</button>' : ''}</div>
   <p class="muted" style="margin:0">O'qituvchilar uchun metodik treninglar.${head ? ' Davomatni trening kartasida belgilang.' : ''}</p>
@@ -588,7 +726,7 @@ function parentHistory() {
   return `<div class="card stack"><b>📋 Oxirgi baholar</b>${rows || '<span class="muted">Hali baho yo\'q</span>'}</div>`;
 }
 function parentView() {
-  if (!view || !['home','stats'].includes(view)) view = 'home';
+  if (!view || !['home','stats','msgs'].includes(view)) view = 'home';
   if (!D.kids || !D.kids.length) return phoneShell(`<div class="empty">Sizga hali farzand biriktirilmagan. O'qituvchiga murojaat qiling.</div>`, []);
   const kid = D.kid; const tp = TOPICS[(D.group?.current_topic || 0) % TOPICS.length];
   const last = D.assignments[0]; const ls = last && D.subs.find(s => s.assignment_id === last.id); const lg = last && D.grades.find(x => x.assignment_id === last.id && x.status === 'approved');
@@ -599,6 +737,8 @@ function parentView() {
     body += `${nx ? liveCard(nx, false, 'KEYINGI JONLI DARS') : ''}${(D.ann || []).slice(0, 2).map(annCard).join('')}<div class="card stack"><div class="muted" style="font-size:12px;font-weight:600;letter-spacing:.06em">HOZIRGI MAVZU${tp.unit ? ' · ' + esc(tp.unit) : ''}</div><b style="font-size:16px">${esc(tp.t)}</b></div>
     <div class="ask"><b style="color:var(--primary)">Farzandingizdan so'rang</b>${tp.ask.map((x, i) => `<div><b>${i + 1}.</b> ${esc(x[0])} <span class="muted">— ${esc(x[1])}</span></div>`).join('')}</div>
     <div class="card stack"><div class="between"><span>${last ? esc(last.title) : "Vazifa yo'q"}</span>${last ? (lg ? `<span class="pill p-ok">Baholandi · ${lg.final_score}</span>` : ls ? '<span class="pill p-info">Topshirildi</span>' : '<span class="pill p-warn">Topshirilmagan</span>') : ''}</div>${lg ? `<div class="muted" style="font-size:14px">O'qituvchi: "${esc(lg.final_feedback)}"</div>${(D.uz || {})[lg.submission_id] ? `<div class="ask" style="font-size:14px;padding:10px"><b>🇺🇿 O'zbekcha:</b> ${esc(D.uz[lg.submission_id])}</div>` : ''}` : ''}</div>`;
+  } else if (view === 'msgs') {
+    body = parentMessages();
   } else {
     const k = D.streak ? D.streak.current_streak : 0;
     const pastS = (D.sessions || []).filter(s => sessionEnd(s) < Date.now()).map(s => s.id);
@@ -607,7 +747,7 @@ function parentView() {
     <div class="card stack"><div class="between"><span>Guruhda o'rni</span><b class="num">${mine ? mine.rnk + "-o'rin" : '—'}</b></div></div>
     <div class="card stack"><b>🏅 Nishonlar</b>${badgeChips(D.sbadges || [])}</div>${parentHistory()}${boardHtml(D.board, kid.profile_id, 'Guruh top-3')}`;
   }
-  return phoneShell(body, [['home','Bugun',ICON.home],['stats','Statistika',ICON.cup]]);
+  return phoneShell(body, [['home','Bugun',ICON.home],['stats','Statistika',ICON.cup],['msgs','Xabar' + (unread() ? ' (' + unread() + ')' : ''),ICON.task]]);
 }
 function phoneShell(body, tabs) {
   return `<div class="phone">${body}<div class="row" style="justify-content:center"><button class="btn o sm" data-act="fbOpen">💬 Fikr bildirish</button><button class="btn o sm" data-act="pwOpen">🔑 Parolni almashtirish</button><button class="btn o sm" data-act="tgLink">📲 Telegram'ga ulash</button></div></div><nav class="bottom"><div class="in" style="grid-template-columns:repeat(${tabs.length + 1},1fr)">${tabs.map(([k, l, i]) => `<button class="${view === k ? 'on' : ''}" data-nav="${k}">${i}${l}</button>`).join('')}<button data-act="logout">${ICON.out}Chiqish</button></div></nav>`;
@@ -713,9 +853,9 @@ document.addEventListener('click', async e => {
   if (a === 'newLesson') return modal(`<h2>Dars yaratish</h2><form id="lsForm" class="stack"><div class="field"><label for="lsT">Mavzu</label><input id="lsT" required placeholder="Present Simple — Daily Routines"></div><div class="field"><label for="lsO">Maqsad</label><input id="lsO" placeholder="Students can talk about their daily routine."></div>
     ${Object.entries(SEC_UZ).map(([k, v]) => `<div class="field"><label for="ls_${k}">${v} (ixtiyoriy)</label><textarea id="ls_${k}" style="min-height:70px"></textarea></div>`).join('')}
     <div class="field"><label for="lsV">Video yoki material havolasi (ixtiyoriy)</label><input id="lsV" type="url" placeholder="https://youtube.com/..."></div>
-    ${me.role === 'head_teacher' ? '<label class="row"><input id="lsTpl" type="checkbox" checked style="width:20px;height:20px"> Namuna dars (hamma o\'qituvchiga ochiq)</label>' : ''}${formBtns('Saqlash')}</form>`);
-  if (a === 'fbOpen') return modal(`<h2>Fikr bildirish</h2><p class="muted" style="margin:0">Nima yoqdi, nima yoqmadi, nimani o'zgartirish kerak? Taklifingiz to'g'ridan-to'g'ri ishlab chiquvchiga boradi.</p><form id="fbForm" class="stack"><div class="field"><label for="fbT">Fikringiz</label><textarea id="fbT" required></textarea></div>${formBtns('Yuborish')}</form>`);
-  if (a === 'newAnn') { const head = me.role === 'head_teacher';
+    ${isAdmin() ? '<label class="row"><input id="lsTpl" type="checkbox" checked style="width:20px;height:20px"> Namuna dars (hamma o\'qituvchiga ochiq)</label>' : ''}${formBtns('Saqlash')}</form>`);
+  if (a === 'fbOpen') return modal(`<h2>Muammo yoki taklif</h2><p class="muted" style="margin:0">Nima ishlamayapti yoki nimani o'zgartirish kerak? Xabaringiz to'g'ridan-to'g'ri maktab administratoriga boradi.</p><form id="fbForm" class="stack"><div class="field"><label for="fbT">Fikringiz</label><textarea id="fbT" required></textarea></div>${formBtns('Yuborish')}</form>`);
+  if (a === 'newAnn') { const head = isAdmin();
     const opts = [...(head ? [['school', 'Butun maktab'], ['teachers', "O'qituvchilar"], ['parents', 'Barcha ota-onalar']] : []),
       ...myClasses().map(c => ['class:' + c.id, 'Sinf: ' + c.name]), ...myGroups().map(g => ['group:' + g.id, 'Guruh: ' + g.name])];
     if (!opts.length) return toast('Avval sinf yoki guruh kerak');
@@ -765,6 +905,23 @@ document.addEventListener('click', async e => {
   if (a === 'att') { b.disabled = true;
     try { await q(sb.from('attendance').upsert({session_id: id, student_id: b.dataset.st, status: b.dataset.k, marked_by: me.id, marked_at: new Date().toISOString()}, {onConflict: 'session_id,student_id'})); load(); } catch (err) { b.disabled = false; toast(err.message); } return; }
   if (a === 'pwOpen') return modal(`<h2>Parolni almashtirish</h2><form id="pwForm" class="stack"><div class="field"><label for="pw1">Yangi parol (kamida 6 belgi)</label><input id="pw1" type="password" autocomplete="new-password" minlength="6" required></div><div class="field"><label for="pw2">Yangi parolni takrorlang</label><input id="pw2" type="password" autocomplete="new-password" minlength="6" required></div>${formBtns('Saqlash')}</form>`);
+  if (a === 'accTab') { acc.role = id; render(); return; }
+  if (a === 'accNew') { const roles = [...(isSuper() ? [['admin', 'Admin (ikkinchi admin)']] : []), ['teacher', "O'qituvchi"], ['director', 'Direktor'], ['student', "O'quvchi"], ['parent', 'Ota-ona']];
+    const sts = D.students.map(s => ({id: s.profile_id, n: D.P[s.profile_id]?.full_name || ''})).sort((x, y) => x.n.localeCompare(y.n));
+    return modal(`<h2>Akkaunt ochish</h2><form id="accForm" class="stack"><div class="field"><label for="acR">Rol</label><select id="acR">${roles.map(([v, l]) => `<option value="${v}" ${v === 'teacher' ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field"><label for="acN">Ism familiya (lotin)</label><input id="acN" required></div><div class="field"><label for="acL">Login (ixtiyoriy)</label><input id="acL" autocapitalize="none" placeholder="bo'sh qolsa ismdan yasaladi"></div>
+      <div class="field" data-acr="student" style="display:none"><label for="acG">Guruh</label><select id="acG">${D.groups.map(g => `<option value="${g.id}">${esc((D.classes.find(c => c.id === g.class_id) || {}).name || '')} · ${esc(g.name)}</option>`).join('')}</select></div>
+      <div class="field" data-acr="parent" style="display:none"><label for="acC">Farzandi (ixtiyoriy)</label><select id="acC"><option value="">—</option>${sts.map(x => `<option value="${x.id}">${esc(x.n)}</option>`).join('')}</select></div>
+      <p class="muted" style="margin:0;font-size:13px">Parol avtomatik beriladi. Foydalanuvchi kirgach «Parol» tugmasi orqali o'zi almashtiradi.</p>${formBtns('Ochish')}</form>`); }
+  if (a === 'accReset') { const p = D.P[id]; if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Yangi parol?'; return; } b.disabled = true;
+    try { const u = await fn({action: 'reset_password', user_id: id}); modal(`<h2>Yangi parol · ${esc(p?.full_name || '')}</h2>${credsBox(u)}<button class="btn p" data-act="close">Tayyor</button>`); } catch (err) { toast(err.message); b.disabled = false; } return; }
+  if (a === 'accActive') { const on = b.dataset.on === '1'; if (!on && b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Rostdanmi?'; return; } b.disabled = true;
+    try { await fn({action: 'set_active', user_id: id, active: on}); D.P[id].is_active = on; toast(on ? 'Faollashtirildi' : 'Bloklandi — endi tizimga kira olmaydi'); render(); } catch (err) { toast(err.message); b.disabled = false; } return; }
+  if (a === 'msgOpen') return openThread(id, b.dataset.st || '');
+  if (a === 'msgClose') { closeModal(); return render(); }
+  if (a === 'msgNew') { const st = myGroups().flatMap(g => groupStudents(g.id)).map(s => ({s, par: (D.ps || []).filter(x => x.student_id === s.profile_id)})).filter(x => x.par.length);
+    if (!st.length) return toast("O'quvchilaringizga hali ota-ona biriktirilmagan");
+    return modal(`<h2>Ota-onaga yozish</h2><form id="msgNewForm" class="stack"><div class="field"><label for="mnP">Kimga</label><select id="mnP">${st.flatMap(({s, par}) => par.map(x => `<option value="${x.parent_id}|${s.profile_id}">${esc(D.P[s.profile_id]?.full_name || '')} — ${esc(D.P[x.parent_id]?.full_name || 'Ota-ona')}</option>`)).join('')}</select></div>${formBtns('Davom etish')}</form>`); }
   if (a === 'fbDone') { try { await q(sb.from('feedback').update({status: 'done'}).eq('id', id)); load(); } catch (err) { toast(err.message); } return; }
   if (a === 'ans') { const x = chal.q[chal.i], i = +b.dataset.i; chal.answers.push(i);
     document.querySelectorAll('.q-opt').forEach((o, j) => { o.disabled = true; if (j === x.a) o.classList.add('ok'); else if (j === i) o.classList.add('no'); });
@@ -773,9 +930,11 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'kidSel') { D.active = e.target.value; load(); }
+  if (e.target.id === 'acR') document.querySelectorAll('[data-acr]').forEach(x => { x.style.display = x.dataset.acr === e.target.value ? '' : 'none'; });
   if (e.target.id === 'hwK') document.querySelectorAll('[data-hk]').forEach(x => { x.style.display = x.dataset.hk === e.target.value ? '' : 'none'; });
   if (e.target.name === 'pm') document.querySelectorAll('[data-pm]').forEach(x => { x.style.display = x.dataset.pm === e.target.value ? '' : 'none'; });
 });
+document.addEventListener('input', e => { if (e.target.id === 'accQ') { acc.q = e.target.value; const l = $('#accList'); if (l) l.innerHTML = accTable(); } });
 async function loadParents(sid) {
   const box = $('#parList'); if (!box) return;
   try { const rows = await q(sb.rpc('student_parents', {p_student: sid}));
@@ -792,6 +951,13 @@ document.addEventListener('submit', async e => {
       if (error) { $('#lerr').textContent = "Login yoki parol noto'g'ri. Qaytadan kiriting."; return; }
       view = null; await boot(); return;
     }
+    if (f.id === 'accForm') { const role = $('#acR').value; const body = {role, full_name: $('#acN').value.trim(), login: $('#acL').value.trim()};
+      if (role === 'student') { if (!$('#acG').value) { toast('Avval sinf va guruh yarating'); return; } body.group_id = $('#acG').value; }
+      if (role === 'parent' && $('#acC').value) body.child_id = $('#acC').value;
+      const u = await fn(body); modal(`<h2>${esc(ROLE_UZ[role])} akkaunti ochildi</h2>${credsBox(u, u.full_name)}<button class="btn p" data-act="closeReload">Tayyor</button>`); return; }
+    if (f.id === 'msgNewForm') { const [pid, sid] = $('#mnP').value.split('|'); openThread(pid, sid); return; }
+    if (f.id === 'msgForm') { const t = $('#msgT').value.trim(); if (!t) return; const other = f.dataset.id, st = f.dataset.st || null;
+      await q(sb.from('messages').insert({recipient_id: other, student_id: st, body: t})); await loadMsgs(); openThread(other, st || ''); return; }
     if (f.id === 'tForm') { const u = await fn({role: 'teacher', full_name: $('#tN').value.trim(), login: $('#tL').value.trim()}); modal(`<h2>O'qituvchi qo'shildi</h2>${credsBox(u)}<button class="btn p" data-act="closeReload">Tayyor</button>`); return; }
     if (f.id === 'cForm') { const c = await q(sb.from('classes').insert({name: $('#cN').value.trim(), created_by: me.id, level_id: null}).select().single()); if ($('#cT').value) await q(sb.from('class_teachers').insert({class_id: c.id, teacher_id: $('#cT').value})); closeModal(); toast('Sinf yaratildi'); load(); return; }
     if (f.id === 'atForm') { const ids = [...f.querySelectorAll('input:checked')].map(x => x.value); if (ids.length > 2) { toast("Ko'pi bilan 2 ta o'qituvchi"); return; } const cid = f.dataset.id;
